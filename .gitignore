@@ -1,0 +1,26 @@
+# Virtual environment
+venv/
+ENV/
+env/
+.venv/
+
+# Environment variables (Fred API Key vb.)
+.env
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data files (Datasets)
+*.csv
+data/
+*.pkl
+*.npy
+
+# Trained models
+*.h5
+
+# OS specific files
+.DS_Store
+Thumbs.db
