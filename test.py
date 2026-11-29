@@ -1,39 +1,70 @@
-from keras.models import load_model
+"""
+Evaluate on the held-out test period against simple baselines.
+A next-day price forecast always looks accurate (tomorrow's price is close to today's),
+so the model is judged on returns and direction, compared with:
+  - zero return  ("tomorrow = today")
+  - train mean return
+  - majority direction
+"""
+
+import json
+
 import numpy as np
-import matplotlib.pyplot as plt
-from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+from keras.models import load_model
 
-model = load_model("model.h5")
+meta = json.load(open("model_meta.json"))
+model = load_model("model.h5", compile=False)
 
-X_test = np.load("data/X_test.npy")
-y_test = np.load("data/y_test.npy")
-test_last_close = np.load("data/test_last_close.npy").flatten()
+X = np.load("data/X_test.npy")
+ret = np.load("data/ret_test.npy")          # actual next-day log returns
 
-predictions = model.predict(X_test, verbose=0)
+pred_ret = model.predict(X, verbose=0).ravel() * meta["y_std"] + meta["y_mean"]
 
-log_return_pred = predictions.flatten()
-log_return_actual = y_test.flatten()
 
-pred_price = (test_last_close * np.exp(log_return_pred)).reshape(-1, 1)
-actual_price = (test_last_close * np.exp(log_return_actual)).reshape(-1, 1)
+def rmse(a, b):
+    return float(np.sqrt(np.mean((a - b) ** 2)))
 
-mse = mean_squared_error(actual_price, pred_price)
-rmse = np.sqrt(mse)
-mae = mean_absolute_error(actual_price, pred_price)
-r2 = r2_score(actual_price, pred_price)
-mape = np.mean(np.abs((actual_price - pred_price) / actual_price)) * 100
-print(f"MSE: {mse:.4f}")
-print(f"RMSE: {rmse:.4f}")
-print(f"MAE: {mae:.4f}")
-print(f"R2: {r2:.4f}")
-print(f"MAPE: {mape:.2f}%")
 
-plt.figure(figsize=(12, 8))
-plt.plot(actual_price, label="Actual", color="blue", linewidth=0.8)
-plt.plot(pred_price, label="Predicted", color="red", linewidth=0.8)
-plt.title("Actual vs Predicted (Price)")
-plt.ylabel("Price")
-plt.xlabel("Sample")
-plt.legend()
-plt.tight_layout()
-plt.show()
+def mape(pred_r):
+    return float(np.mean(np.abs(np.exp(pred_r) - np.exp(ret)) / np.exp(ret)) * 100)
+
+
+up_share = float((ret > 0).mean())
+nonzero = ret != 0
+metrics = {
+    "test_period": meta["test_period"],
+    "n_test": int(len(ret)),
+    "return_rmse": {
+        "model": rmse(pred_ret, ret),
+        "zero": rmse(np.zeros_like(ret), ret),
+        "train_mean": rmse(np.full_like(ret, meta["y_mean"]), ret),
+    },
+    "price_mape_pct": {"model": mape(pred_ret), "zero": mape(np.zeros_like(ret))},
+    "direction_accuracy_pct": {
+        "model": float((np.sign(pred_ret[nonzero]) == np.sign(ret[nonzero])).mean() * 100),
+        "always_majority": float(max(up_share, 1 - up_share) * 100),
+    },
+    "pred_up_share_pct": float((pred_ret > 0).mean() * 100),
+    "pred_return_std": float(pred_ret.std()),
+    "actual_return_std": float(ret.std()),
+    "corr_pred_actual": float(np.corrcoef(pred_ret, ret)[0, 1]),
+}
+
+with open("metrics.json", "w") as f:
+    json.dump(metrics, f, indent=2)
+print(json.dumps(metrics, indent=2))
+
+try:
+    import matplotlib.pyplot as plt
+
+    plt.figure(figsize=(12, 5))
+    plt.plot(ret, label="actual return", linewidth=0.7)
+    plt.plot(pred_ret, label="predicted return", linewidth=0.9)
+    plt.axhline(0, color="gray", linewidth=0.5)
+    plt.title("Next-day log return: actual vs predicted (test period)")
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig("Figure_1.png", dpi=120)
+    print("Saved Figure_1.png")
+except ImportError:
+    pass

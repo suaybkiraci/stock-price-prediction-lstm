@@ -1,34 +1,43 @@
+"""Download GARAN.IS prices and the macro panel, build the feature frame -> data/frame.pkl"""
+
+import os
+
 import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
 import yfinance as yf
-import pandas_ta as ta
+from fredapi import Fred
 
-data = yf.download("GARAN.IS", start="1987-01-01", end="2026-02-28")
+from features import FRED_SERIES, TICKER, YF_MACRO, build_frame, macro_features, stock_features
 
-# Tek sembol çekildiğinde sütunlar MultiIndex oluyor; düzleştir
-if isinstance(data.columns, pd.MultiIndex):
-    data.columns = data.columns.get_level_values(0)
+START = "2003-01-01"
 
-data["RSI"] = ta.rsi(data["Close"], length=15)
-data["EMAF"] = ta.ema(data["Close"], length=20)
-data["EMAM"] = ta.ema(data["Close"], length=100)
-data["EMAS"] = ta.ema(data["Close"], length=150)
-# ta.macd 3 sütun döner (çizgi, histogram, signal); sadece ana MACD çizgisini alıyoruz
-macd_df = ta.macd(data["Close"], fast=12, slow=26, signal=9)
-if macd_df is not None and isinstance(macd_df, pd.DataFrame):
-    data["MACD"] = macd_df.iloc[:, 0]  # MACD_12_26_9 = ana çizgi
-else:
-    data["MACD"] = macd_df
 
-data["Target"] = data["Close"] - data["Open"]
-data["Target"]= data["Target"].shift(-1)
+def download(ticker: str) -> pd.DataFrame:
+    df = yf.download(ticker, start=START, progress=False, auto_adjust=True)
+    if df is None or df.empty:
+        raise RuntimeError(f"No data for {ticker}")
+    return df
 
-data["TargetClass"] = (data.Target > 0).astype(int)
-data["TargetNextClose"] = data["Close"].shift(-1)
 
-data.dropna(inplace=True)
-data.reset_index(inplace=True)
-data.drop(['Volume'], axis=1, inplace=True)  # Date bırakıldı (turkiye_data ile merge için)
+def main():
+    api_key = os.getenv("fredapi")
+    if not api_key:
+        raise SystemExit("Set the FRED API key in the 'fredapi' environment variable.")
+    fred = Fred(api_key=api_key)
 
-data.to_csv("garanti.csv", index=False)
+    print(f"Downloading {TICKER}, gold and USD/TRY...")
+    stock_raw = download(TICKER)
+    gold = download(YF_MACRO["gold"])
+    usdtry = download(YF_MACRO["usdtry"])
+
+    print("Downloading FRED series...")
+    fred_series = {name: fred.get_series(sid, START) for name, sid in FRED_SERIES.items()}
+
+    frame = build_frame(stock_features(stock_raw), macro_features(gold, usdtry, fred_series))
+
+    os.makedirs("data", exist_ok=True)
+    frame.to_pickle("data/frame.pkl")
+    print(f"Saved data/frame.pkl: {len(frame)} rows, {frame.index.min().date()} -> {frame.index.max().date()}")
+
+
+if __name__ == "__main__":
+    main()

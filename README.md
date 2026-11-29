@@ -1,70 +1,54 @@
-# Borsa - Stock Price Prediction with LSTM
+# GARAN.IS next-day return forecast with LSTM
 
-This project is a stock price prediction pipeline built with Python and TensorFlow/Keras. It focuses on predicting the stock price of Garanti Bankası (`GARAN.IS`) by combining technical indicators with macro-economic data (such as inflation, exchange rates, and gold prices). The project uses a Long Short-Term Memory (LSTM) neural network to predict the logarithmic return of the next day's close price.
+An LSTM that predicts the next-day log return of Garanti BBVA (`GARAN.IS`) from technical
+indicators and macro data (VIX, US 10Y yield, gold, USD/TRY, Turkish real interest rate).
+The trained model is served by the [BlogSite](https://github.com/suaybkiraci/BlogSite) backend
+on the `/predict` page.
 
-## Project Structure
+## Pipeline
 
-The project consists of several Python scripts that should be executed sequentially:
+| Step | Script | Output |
+| --- | --- | --- |
+| 1. Download prices + macro panel, build features | `data.py` | `data/frame.pkl` |
+| 2. Scale, window, split train / val / test (70 / 15 / 15, chronological) | `preprocessing.py` | `data/*.npy`, `scaler.pkl`, `model_meta.json` |
+| 3. Train (early stopping on the validation set) | `model.py` | `model.h5` |
+| 4. Evaluate on the test period against baselines | `test.py` | `metrics.json`, `Figure_1.png` |
 
-1. **`data.py`**
-   - Downloads historical stock data for `GARAN.IS` from Yahoo Finance.
-   - Calculates technical indicators using `pandas_ta` (RSI, EMAs, MACD).
-   - Generates the target variables.
-   - Outputs: `garanti.csv`
+`features.py` defines every feature and is shared with the backend (copied there as
+`app/ml_features.py`), so training and inference build identical inputs.
 
-2. **`main2.py`**
-   - Fetches macro-economic data using the FRED API (Inflation, Interest Rate, USD/TRY, M2 Money Supply, VIX, US 10Y Treasury Yield).
-   - Fetches Gold price data via Yahoo Finance.
-   - Merges and processes these variables (calculating daily/weekly/monthly percentage changes, SMAs, etc.).
-   - Outputs: `turkiye_data.csv`
-   - *Note: Requires a FRED API key set as an environment variable (`fredapi`).*
+```bash
+export fredapi=<your FRED API key>
+python data.py && python preprocessing.py && python model.py && python test.py
+```
 
-3. **`preprocessing.py`**
-   - Merges the stock data (`garanti.csv`) and the macro data (`turkiye_data.csv`).
-   - Calculates the target variable: `LogReturnNext` (Logarithmic return of the next day's closing price).
-   - Applies logarithmic transformations to price columns and scales features using `MinMaxScaler`.
-   - Creates sequences (window size of 10 days) for the LSTM model.
-   - Splits the data into training (80%) and testing (20%) sets.
-   - Outputs: `.npy` files in the `data/` directory (`X_train.npy`, `X_test.npy`, `y_train.npy`, `y_test.npy`, etc.) and `scaler.pkl`.
+To deploy, copy `model.h5`, `scaler.pkl` and `model_meta.json` to `BlogSite/backend/app/`
+and `features.py` to `BlogSite/backend/app/ml_features.py`.
 
-4. **`model.py`**
-   - Builds a Deep Learning model using Keras.
-   - Architecture includes multiple LSTM layers with Dropout for regularization, followed by Dense layers.
-   - Uses `Huber` loss and `Adam` optimizer.
-   - Incorporates callbacks like `EarlyStopping` and `ReduceLROnPlateau`.
-   - Outputs: Trained model saved as `model.h5`.
+## Design notes
 
-5. **`test.py`**
-   - Loads the test data and the trained model (`model.h5`).
-   - Makes predictions on the test set.
-   - Converts the predicted logarithmic returns back into actual price predictions.
-   - Calculates evaluation metrics: MSE, RMSE, MAE, R², and MAPE.
-   - Plots the actual vs. predicted prices using Matplotlib.
+The first version predicted almost the same small negative return every day
+(“tomorrow = today minus ~0.15%”). Three things caused it:
 
-## How to Run
+1. **Non-stationary inputs.** Log price levels, the USD/TRY level and MACD in lira were
+   min-max scaled on data up to ~2021. As the lira weakened, live inputs reached 1.6–7× the
+   training maximum, far outside anything the network had seen.
+2. **Collapsed model.** The target (raw daily log return, about ±0.02) was so small that
+   predicting a constant already minimised the loss; 30 of 32 ReLU units in the dense layer
+   were dead and the output was essentially the bias.
+3. **Leaky, flattering evaluation.** Early stopping watched the test set, and price-level
+   R²/MAPE look excellent for any forecast close to yesterday’s price.
 
-1. **Set up the FRED API Key:**
-   Make sure you have a `.env` file or environment variable named `fredapi` with your FRED API key.
-   
-2. **Fetch Data:**
-   ```bash
-   python data.py
-   python main2.py
-   ```
+This version uses only stationary features (returns, distance to EMAs, RSI, MACD as a share
+of price, macro changes), standardises the target, lags macro data by one trading day so it
+is available at prediction time, keeps a separate validation set and reports metrics against
+naive baselines.
 
-3. **Preprocess Data:**
-   ```bash
-   python preprocessing.py
-   ```
+## Results
 
-4. **Train the Model:**
-   ```bash
-   python model.py
-   ```
-
-5. **Test and Evaluate:**
-   ```bash
-   python test.py
-   ```
-
-This will output the evaluation metrics and display a chart comparing the actual vs. predicted prices.
+See `metrics.json` for the latest run. On the 2023-07 → 2026-11 test period the model’s
+predictions vary day to day (≈45% “up”), but it does **not** beat the naive baselines:
+return RMSE is on par with “tomorrow = today”, direction accuracy is ~52% against ~50% for
+always guessing the majority direction, and the correlation between predicted and actual
+returns is about zero. That is the expected outcome for daily returns of a liquid stock;
+treat the forecast as a demo, not a trading signal.

@@ -1,0 +1,24 @@
+{
+  "test_period": [
+    "2023-07-25",
+    "2026-11-26"
+  ],
+  "n_test": 839,
+  "return_rmse": {
+    "model": 0.02536294750558424,
+    "zero": 0.0251662770754328,
+    "train_mean": 0.025139713539368558
+  },
+  "price_mape_pct": {
+    "model": 1.8809983038785691,
+    "zero": 1.8746429539412455
+  },
+  "direction_accuracy_pct": {
+    "model": 52.05314009661836,
+    "always_majority": 50.1787842669845
+  },
+  "pred_up_share_pct": 44.69606674612634,
+  "pred_return_std": 0.002614431781694293,
+  "actual_return_std": 0.02510998588981125,
+  "corr_pred_actual": -0.00688221799593035
+}

@@ -1,0 +1,42 @@
+{
+  "ticker": "GARAN.IS",
+  "features": [
+    "ret_1d",
+    "ret_5d",
+    "ret_20d",
+    "vol_20d",
+    "range_hl",
+    "body_oc",
+    "dist_ema20",
+    "dist_ema100",
+    "dist_ema150",
+    "rsi",
+    "macd_pct",
+    "macd_hist_pct",
+    "vix_level",
+    "vix_chg_5d",
+    "us10y_chg_5d",
+    "gold_ret_1d",
+    "gold_ret_5d",
+    "usdtry_ret_1d",
+    "usdtry_ret_5d",
+    "usdtry_ret_20d",
+    "tr_real_rate"
+  ],
+  "backcandles": 20,
+  "clip": 5.0,
+  "y_mean": 0.0004600798692725739,
+  "y_std": 0.024717510920776307,
+  "train_period": [
+    "2005-02-01",
+    "2020-03-12"
+  ],
+  "val_period": [
+    "2020-03-13",
+    "2023-07-24"
+  ],
+  "test_period": [
+    "2023-07-25",
+    "2026-11-26"
+  ]
+}

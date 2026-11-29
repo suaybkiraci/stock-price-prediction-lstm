@@ -1,71 +1,73 @@
-from sklearn.preprocessing import MinMaxScaler
-import pandas as pd
-import numpy as np
-import joblib
+"""Scale features, build sliding windows and split chronologically into train / val / test."""
+
+import json
 import os
 
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.preprocessing import StandardScaler
 
-df_garanti = pd.read_csv("garanti.csv")
-df_turkiye = pd.read_csv("turkiye_data.csv")
+from features import BACKCANDLES, FEATURES, TARGET, make_windows
 
-if "Date" not in df_garanti.columns:
-    raise ValueError("garanti.csv'de Date sütunu yok. Önce data.py çalıştırıp garanti.csv'i yeniden üret.")
+TRAIN_FRAC, VAL_FRAC = 0.70, 0.15
+CLIP = 5.0  # scaled features are clipped to +-5 std so outliers cannot saturate the LSTM
 
-df_garanti["Date"] = pd.to_datetime(df_garanti["Date"]).dt.normalize()
-df_turkiye["Date"] = pd.to_datetime(df_turkiye["Date"]).dt.normalize()
 
-df = df_garanti.merge(df_turkiye, on="Date", how="inner")
-print(f"Merge sonrası satır: {len(df)} (Garanti: {len(df_garanti)}, Türkiye: {len(df_turkiye)})")
+def main():
+    frame = pd.read_pickle("data/frame.pkl")
+    frame = frame.dropna(subset=[TARGET])  # last row has no "tomorrow" yet
 
-price_cols = ["Close", "High", "Low", "Open", "EMAF", "EMAM", "EMAS"]
-for col in price_cols:
-    df[f"log_{col}"] = np.log(df[col])
+    n = len(frame)
+    train_end = int(n * TRAIN_FRAC)
+    val_end = int(n * (TRAIN_FRAC + VAL_FRAC))
 
-df["LogReturnNext"] = np.log(df["TargetNextClose"] / df["Close"])
+    scaler = StandardScaler().fit(frame[FEATURES].iloc[:train_end])
+    feats = np.clip(scaler.transform(frame[FEATURES]), -CLIP, CLIP).astype(np.float32)
 
-stock_feature_cols = [f"log_{c}" for c in price_cols] + ["RSI", "MACD"]
-macro_cols = [c for c in df_turkiye.columns if c != "Date"]
+    # Target: next-day log return, standardised with train statistics so the model is not
+    # trained on +-0.02 numbers where predicting a constant already minimises the loss.
+    y_raw = frame[TARGET].to_numpy()
+    y_mean, y_std = float(y_raw[:train_end].mean()), float(y_raw[:train_end].std())
+    y = ((y_raw - y_mean) / y_std).astype(np.float32)
 
-target_col = "LogReturnNext"
-feature_cols = stock_feature_cols + macro_cols
-data_set = df[feature_cols + [target_col]]
+    X = make_windows(feats, BACKCANDLES)          # window i ends at row i + BACKCANDLES - 1
+    end_rows = np.arange(BACKCANDLES - 1, n)
+    y = y[end_rows]
 
-n_features = len(feature_cols)
-backcandles = 10
-train_rows = int(0.8 * len(df))
-feat_train = data_set.iloc[:train_rows][feature_cols]
-scaler = MinMaxScaler(feature_range=(0, 1))
-scaler.fit(feat_train)
-features_scaled = scaler.transform(data_set[feature_cols])
+    split = {
+        "train": end_rows < train_end,
+        "val": (end_rows >= train_end) & (end_rows < val_end),
+        "test": end_rows >= val_end,
+    }
 
-X = []
-for i in range(n_features):
-    X.append([])
-    for j in range(backcandles, features_scaled.shape[0]):
-        X[i].append(features_scaled[j - backcandles : j, i])
+    os.makedirs("data", exist_ok=True)
+    for name, mask in split.items():
+        np.save(f"data/X_{name}.npy", X[mask])
+        np.save(f"data/y_{name}.npy", y[mask])
+        np.save(f"data/close_{name}.npy", frame["Close"].to_numpy()[end_rows[mask]])
+        np.save(f"data/ret_{name}.npy", y_raw[end_rows[mask]])
 
-X = np.moveaxis(X, [0], [2])
-yi = np.array(data_set[target_col].values[backcandles:], dtype=np.float64)
-y = np.reshape(yi, (len(yi), 1))
+    joblib.dump(scaler, "scaler.pkl")
+    dates = frame.index
+    meta = {
+        "ticker": "GARAN.IS",
+        "features": FEATURES,
+        "backcandles": BACKCANDLES,
+        "clip": CLIP,
+        "y_mean": y_mean,
+        "y_std": y_std,
+        "train_period": [str(dates[0].date()), str(dates[train_end - 1].date())],
+        "val_period": [str(dates[train_end].date()), str(dates[val_end - 1].date())],
+        "test_period": [str(dates[val_end].date()), str(dates[-1].date())],
+    }
+    with open("model_meta.json", "w") as f:
+        json.dump(meta, f, indent=2)
 
-joblib.dump(scaler, "scaler.pkl")
+    for name, mask in split.items():
+        print(f"{name:5s}: {mask.sum():5d} windows")
+    print(f"Features: {len(FEATURES)}, window: {BACKCANDLES} days, y mean {y_mean:.5f} std {y_std:.5f}")
 
-split = train_rows - backcandles
-test_last_close = df["Close"].values[backcandles + split : backcandles + len(X)]
 
-print(X.shape, y.shape)
-
-# 4. TRAIN/TEST BÖL VE KAYDET
-X_train, X_test = X[:split], X[split:]
-y_train, y_test = y[:split], y[split:]
-
-os.makedirs("data", exist_ok=True)
-np.save("data/X_train.npy", X_train)
-np.save("data/X_test.npy", X_test)
-np.save("data/y_train.npy", y_train)
-np.save("data/y_test.npy", y_test)
-np.save("data/n_features.npy", np.array(n_features))
-np.save("data/test_last_close.npy", test_last_close)
-
-print(f"Feature sayısı: {n_features} (hisse: {len(stock_feature_cols)}, makro: {len(macro_cols)})")
-print(f"Hedef: LogReturnNext. Train: {X_train.shape[0]}, Test: {X_test.shape[0]}")
+if __name__ == "__main__":
+    main()
